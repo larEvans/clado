@@ -1248,6 +1248,8 @@ function writeHeartbeat() {
       // Bars on hand per symbol (5m/15m/1h) — shows the startup warm-up worked.
       bars: Object.fromEntries([...routerStates].map(([sym, s]) => [sym, { m5: s.series.get(5).length, m15: s.series.get(15).length, h1: s.series.get(60).length, daily: s.series.daily.length }])),
       activeStrategies: ACTIVE_STRATS(),
+      lastBarAt:        typeof lastBarAt !== "undefined" && lastBarAt ? new Date(lastBarAt).toISOString() : null,
+      streamLastMessageAt: typeof streams !== "undefined" && streams[0]?.lastMessageAt ? new Date(streams[0].lastMessageAt).toISOString() : null,
       unsupportedStrategies: UNSUPPORTED_ACTIVE(),
     }));
   } catch {}
@@ -1317,7 +1319,8 @@ if (UNSUPPORTED_ACTIVE().length) {
 }
 writeHeartbeat();   // record the warm-up
 
-const streams = [];
+var streams = [];      // var: the heartbeat (written earlier at startup) reads it
+var lastBarAt = null;   // last live stock bar received (heartbeat: shows a silent data outage)
 
 // Dispatcher reads the LATEST routerEnabled flag on every bar event so the
 // dashboard toggle flips behavior live without restarting the bot process.
@@ -1331,7 +1334,7 @@ if (stockSymbols.length > 0) {
   s.on("connected",    () => console.log(`[Bot] STOCKS stream connected — ${stockSymbols.join(", ")}`));
   s.on("disconnected", () => console.log("[Bot] STOCKS stream disconnected — auto-reconnecting"));
   s.on("error",        err => console.error("[Bot] STOCKS stream error:", err.message));
-  s.on("bar",          dispatchStockBar);
+  s.on("bar",          bar => { lastBarAt = Date.now(); return dispatchStockBar(bar); });
   s.connect();
   streams.push(s);
 }
