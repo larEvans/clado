@@ -1974,7 +1974,7 @@ export function calcMetrics(trades, mode = "stock") {
 // symbol's 5m bars: same entries, exits and session rules as live, with no
 // router competition, stats or predictor gate. Imported lazily because
 // signals.js / replay.js import this module.
-const SIGNALS_ONLY = ["late-momentum", "noise-momentum", "ict-2024", "sd-mtf", "dip-buy"];
+const SIGNALS_ONLY = ["late-momentum", "noise-momentum", "ict-2024", "sd-mtf", "dip-buy", "trend-ma"];
 
 async function runSignalsBacktest(strategyId, symbol, candles, params = {}, opts = {}) {
   const { simulate } = await import("./replay.js");
@@ -1996,7 +1996,7 @@ async function runSignalsBacktest(strategyId, symbol, candles, params = {}, opts
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 export async function runBacktest(strategyId, symbol, opts = {}) {
-  const TIMEFRAMES = { orb: "5m", vwap: "1H", trend: "1D", meanrev: "1D", momentum: "1D", hybrid: "5m", reversal: "5m", "hybrid-reversal": "5m", hybrid10: "5m", "gap-fill": "5m", "vwap-reclaim": "5m", "first-hour-fade": "5m", smc: "15m", predictor: process.env.PREDICTOR_INTERVAL || "5m", "late-momentum": "5m", "noise-momentum": "5m", "ict-2024": "5m", "sd-mtf": "5m", "dip-buy": "5m" };
+  const TIMEFRAMES = { orb: "5m", vwap: "1H", trend: "1D", meanrev: "1D", momentum: "1D", hybrid: "5m", reversal: "5m", "hybrid-reversal": "5m", hybrid10: "5m", "gap-fill": "5m", "vwap-reclaim": "5m", "first-hour-fade": "5m", smc: "15m", predictor: process.env.PREDICTOR_INTERVAL || "5m", "late-momentum": "5m", "noise-momentum": "5m", "ict-2024": "5m", "sd-mtf": "5m", "dip-buy": "5m", "trend-ma": "5m" };
   // The predictor can be replayed on another bar size (e.g. 1m, what the live
   // stream feeds it) via opts.timeframe; other strategies keep their native one.
   const timeframe  = (strategyId === "predictor" && opts.timeframe) || TIMEFRAMES[strategyId] || "1H";

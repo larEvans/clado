@@ -34,14 +34,19 @@ export class AlpacaStream extends EventEmitter {
   // symbols trade every second, so this long without a message = dead.
   #staleMs    = parseInt(process.env.STREAM_STALE_MS || "300000");
 
+  #stats = { connects: 0, authed: 0, messages: 0, bars: 0, trades: 0, subscription: null, lastError: null, lastEvent: null };
+
   /** Time of the last message from Alpaca (ms), for health checks. */
   get lastMessageAt() { return this.#lastMsgAt; }
+
+  /** Counters + last subscription/error, for the bot heartbeat. */
+  get stats() { return { ...this.#stats }; }
 
   constructor(symbols = ["SPY"], opts = {}) {
     super();
     this.#symbols = [].concat(symbols);
     this.#feed    = opts.feed === "crypto" ? "crypto" : "stocks";
-    this.#wsUrl   = FEED_URLS[this.#feed];
+    this.#wsUrl   = opts.url || FEED_URLS[this.#feed];   // opts.url: e.g. Alpaca's test stream (FAKEPACA)
   }
 
   get feed() { return this.#feed; }
@@ -84,6 +89,7 @@ export class AlpacaStream extends EventEmitter {
     const ws = new WebSocket(this.#wsUrl);
     this.#ws  = ws;
     this.#lastMsgAt = Date.now();
+    this.#stats.connects++;
     // A connect attempt that never opens (or never authenticates) is retried.
     const connectTimer = setTimeout(() => {
       if (this.#ws === ws && !this.#authed && !this.#closing) {
@@ -107,18 +113,22 @@ export class AlpacaStream extends EventEmitter {
       let msgs;
       try { msgs = JSON.parse(data); } catch { return; }
       for (const msg of [].concat(msgs)) {
+        this.#stats.messages++;
         switch (msg.T) {
           case "success":
             if (msg.msg === "authenticated") {
               this.#authed = true;
+              this.#stats.authed++;
+              this.#stats.lastEvent = `authenticated ${new Date().toISOString()}`;
               this.#subscribe();
               this.emit("connected");
             }
             break;
           case "subscription":
-            // confirmed subscription — no action needed
+            this.#stats.subscription = { bars: msg.bars, trades: msg.trades, at: new Date().toISOString() };
             break;
           case "error":
+            this.#stats.lastError = `${msg.code} ${msg.msg} @ ${new Date().toISOString()}`;
             if (msg.code === 406) {
               // Connection limit — back off 60s so the old connection can expire
               this.#retryDelay = 60_000;
@@ -132,6 +142,7 @@ export class AlpacaStream extends EventEmitter {
             this.emit("error", new Error(`Alpaca stream: ${msg.msg} (code ${msg.code})`));
             break;
           case "b":
+            this.#stats.bars++;
             this.emit("bar", {
               symbol: msg.S,
               time:   new Date(msg.t).getTime(),
@@ -143,6 +154,7 @@ export class AlpacaStream extends EventEmitter {
             });
             break;
           case "t":
+            this.#stats.trades++;
             this.emit("trade", {
               symbol: msg.S,
               price:  msg.p,

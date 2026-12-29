@@ -29,9 +29,21 @@ import { dataPath } from "./state.js";
 import { loadSymbols } from "./symbols.js";
 import { SymbolSeries, decideEntry, updatePosition, etInfo, STRATEGY_TF, SUPPORTED_STRATEGIES } from "./signals.js";
 import { fetchCandles } from "./backtest.js";
+import { setCalendar } from "./et.js";
+import { refreshNews, newsFor } from "./crypto-news.js";
 import { TV_ENABLED, TV_MAX_AGE_SEC, readTvAlerts, findFreshAlert, buildTvTradeSignal } from "./tradingview.js";
 
 import { loadRuntimeConfig, parseEnvBool } from "./runtime-config.js";
+import * as webull from "./webull.js";
+
+// Where orders go: "alpaca" (default) or "webull" (US stock shares only —
+// crypto and options stay Alpaca-only). Market data always streams from Alpaca.
+const BROKER = (process.env.BROKER || "alpaca").trim().toLowerCase();
+
+// Which market this process trades: "stocks" (NYSE session) or "crypto"
+// (24/7, the trading day is the UTC day, long-only, CRYPTO_SYMBOLS only).
+const MARKET = (process.env.MARKET || "stocks").trim().toLowerCase();
+setCalendar(MARKET);
 
 let runtimeCfg = loadRuntimeConfig();
 
@@ -124,7 +136,10 @@ const IS_PAPER    = parseEnvBool(process.env.PAPER_TRADING, true);
 const ALPACA_BASE = normalizeAlpacaBase(process.env.ALPACA_BASE_URL);
 // Trade-history provenance: "paper" = simulated in the bot (no orders),
 // "paper-account" = real orders filled in Alpaca's paper account, "live".
-const TRADE_SOURCE = IS_PAPER ? "paper" : describeAlpacaAccount(ALPACA_BASE) === "PAPER ACCOUNT" ? "paper-account" : "live";
+const BROKER_ACCOUNT = BROKER === "webull"
+  ? (webull.WEBULL_ENV === "live" ? "LIVE ACCOUNT" : "PAPER ACCOUNT")
+  : describeAlpacaAccount(ALPACA_BASE);
+const TRADE_SOURCE = IS_PAPER ? "paper" : BROKER_ACCOUNT === "PAPER ACCOUNT" ? "paper-account" : "live";
 const LOG_FILE    = dataPath("safety-check-log.json");
 const STATE_FILE  = dataPath("bot-state.json");
 
@@ -205,6 +220,7 @@ function appendLog(entry) {
 // ── Alpaca REST helpers ───────────────────────────────────────────────────────
 
 async function placeOrder(symbol, side, notionalUSD, price = null) {
+  if (BROKER === "webull") return webull.placeOrder(symbol, side, notionalUSD, price);
   // Crypto requires time_in_force=gtc and minimum $10 notional; stocks use day TIF.
   const isCrypto = isCryptoSymbol(symbol);
   const tif      = isCrypto ? "gtc" : "day";
@@ -237,6 +253,7 @@ async function placeOrder(symbol, side, notionalUSD, price = null) {
 }
 
 async function closeAlpacaPosition(symbol) {
+  if (BROKER === "webull") return webull.closePosition(symbol);
   const res = await fetch(`${ALPACA_BASE}/v2/positions/${encodeURIComponent(symbol)}`, {
     method: "DELETE",
     headers: ALPACA_HEADERS,
@@ -252,6 +269,7 @@ async function closeAlpacaPosition(symbol) {
  *  well under a second during RTH). null if not filled within `waitMs`. */
 async function orderFillPrice(orderId, waitMs = 10_000) {
   if (!orderId) return null;
+  if (BROKER === "webull") return webull.orderFillPrice(orderId, waitMs);
   const until = Date.now() + waitMs;
   while (Date.now() < until) {
     try {
@@ -440,7 +458,7 @@ async function enterTrade(signal, bar) {
     console.log(`[Bot] PAPER ${signal.side.toUpperCase()} ${SYMBOL} $${TRADE_USD.toFixed(2)} @ ~${signal.entry.toFixed(2)}`);
   } else {
     try {
-      const order = await placeOrder(SYMBOL, signal.side, TRADE_USD);
+      const order = await placeOrder(SYMBOL, signal.side, TRADE_USD, signal.entry);
       orderId = order.id;
       console.log(`[Bot] LIVE ORDER placed: ${orderId}`);
     } catch (err) {
@@ -499,7 +517,7 @@ async function closePosition(pos, exitPrice, exitReason) {
   } else {
     try {
       await closeAlpacaPosition(SYMBOL);
-      console.log(`[Bot] Position closed on Alpaca (${exitReason})`);
+      console.log(`[Bot] Position closed on ${BROKER === "webull" ? "Webull" : "Alpaca"} (${exitReason})`);
     } catch (err) {
       console.error(`[Bot] Close order failed: ${err.message}`);
     }
@@ -619,7 +637,9 @@ console.log(`  Symbols  : (from symbols.json / SYMBOLS env at startup)`);
 console.log(`  Strategy : ${STRATEGY}`);
 console.log(`  Trade $  : $${TRADE_USD}`);
 console.log(`  Mode     : ${IS_PAPER ? "PAPER (no orders sent)" : "ORDERS ENABLED"}`);
-console.log(`  Alpaca   : ${describeAlpacaAccount(ALPACA_BASE)} (${ALPACA_BASE})`);
+console.log(`  Market   : ${MARKET}${MARKET === "crypto" ? " (UTC day, long-only, news filter)" : ""}`);
+if (BROKER === "webull") console.log(`  Orders   : Webull ${BROKER_ACCOUNT} (${webull.WEBULL_HOST}) — Alpaca for market data only`);
+else console.log(`  Alpaca   : ${describeAlpacaAccount(ALPACA_BASE)} (${ALPACA_BASE})`);
 console.log("=".repeat(60));
 
 if (!process.env.ALPACA_API_KEY || !process.env.ALPACA_SECRET_KEY) {
@@ -627,19 +647,47 @@ if (!process.env.ALPACA_API_KEY || !process.env.ALPACA_SECRET_KEY) {
   process.exit(1);
 }
 
-if (!IS_PAPER && !/^https:\/\/(paper-api|api)\.alpaca\.markets$/i.test(ALPACA_BASE)) {
+if (!["alpaca", "webull"].includes(BROKER)) {
+  console.error(`ERROR: unknown BROKER=${BROKER} — use alpaca or webull`);
+  process.exit(1);
+}
+
+if (BROKER === "webull") {
+  if (MARKET === "crypto") {
+    console.error("ERROR: BROKER=webull trades US stocks only — use MARKET=stocks (crypto orders go through Alpaca).");
+    process.exit(1);
+  }
+  // Same real-money guard as Alpaca: WEBULL_ENV=live alone does not send live orders.
+  if (!IS_PAPER && webull.WEBULL_ENV === "live" && process.env.LIVE_TRADING_CONFIRM !== "yes") {
+    console.error("ERROR: orders are enabled against the LIVE Webull account but LIVE_TRADING_CONFIRM is not \"yes\". Refusing to start.");
+    console.error("Set LIVE_TRADING_CONFIRM=yes to trade real money, or use WEBULL_ENV=paper (the PaperTrade sandbox).");
+    process.exit(1);
+  }
+  if (!IS_PAPER) {
+    try {
+      const info = await webull.initWebull();
+      console.log(`[Bot] Webull ${info.env} account ${info.accountId} ready`);
+    } catch (e) {
+      console.error(`ERROR: Webull setup failed: ${e.message}`);
+      process.exit(1);
+    }
+  }
+  if (OPTIONS_MODE()) console.warn("[Bot] OPTIONS_MODE is on but BROKER=webull — options are Alpaca-only, so every trade will be shares.");
+}
+
+if (BROKER === "alpaca" && !IS_PAPER && !/^https:\/\/(paper-api|api)\.alpaca\.markets$/i.test(ALPACA_BASE)) {
   console.error(`ERROR: Refusing to send Alpaca orders to unsupported ALPACA_BASE_URL: ${ALPACA_BASE}`);
   console.error("Use https://paper-api.alpaca.markets for Alpaca paper orders or https://api.alpaca.markets for live Alpaca orders.");
   process.exit(1);
 }
 
-if (!IS_PAPER && describeAlpacaAccount(ALPACA_BASE) === "PAPER ACCOUNT") {
+if (BROKER === "alpaca" && !IS_PAPER && describeAlpacaAccount(ALPACA_BASE) === "PAPER ACCOUNT") {
   console.warn("[Bot] PAPER_TRADING=false, but ALPACA_BASE_URL points at Alpaca paper. Orders will execute in the Alpaca paper account, not the live brokerage account.");
 }
 
 // Real-money guard: pointing ALPACA_BASE_URL at the live API is not enough on
 // its own to send live orders — that also takes LIVE_TRADING_CONFIRM=yes.
-if (!IS_PAPER && describeAlpacaAccount(ALPACA_BASE) === "LIVE ACCOUNT" && process.env.LIVE_TRADING_CONFIRM !== "yes") {
+if (BROKER === "alpaca" && !IS_PAPER && describeAlpacaAccount(ALPACA_BASE) === "LIVE ACCOUNT" && process.env.LIVE_TRADING_CONFIRM !== "yes") {
   console.error("ERROR: orders are enabled against the LIVE Alpaca account but LIVE_TRADING_CONFIRM is not \"yes\". Refusing to start.");
   console.error("Set LIVE_TRADING_CONFIRM=yes to trade real money, or use ALPACA_BASE_URL=https://paper-api.alpaca.markets.");
   process.exit(1);
@@ -816,11 +864,14 @@ async function onRouterBar(bar) {
   s.ema9.update(bar.close);
   s.ema21.update(bar.close);
   const completed = s.series.push(bar);
+  if (MARKET === "crypto") lastBarAt = Date.now();
 
   // Clock = end of this 1-minute bar (when it arrives), so live and replay.js
   // make identical time-of-day decisions.
   const { mins: etMins, day: today } = etInfo(bar.time + 60_000);
-  const crypto = isCryptoSymbol(sym);
+  // In mixed (stocks) mode crypto symbols trade 24/7 with their own rules; on
+  // the crypto calendar they use the normal gates of the UTC trading day.
+  const crypto = MARKET !== "crypto" && isCryptoSymbol(sym);
 
   // Crypto trades 24/7 — bypass NYSE market-hours gating. For stocks, only
   // act inside RTH; for crypto, every bar at any hour is fair game.
@@ -904,7 +955,7 @@ async function onRouterBar(bar) {
     etMins,
     crypto,
     symbol:    sym,
-    cfg:       { ...runtimeCfg, strict: STRICT_ROUTER, consensusMin: CONSENSUS_MIN },
+    cfg:       { ...runtimeCfg, strict: STRICT_ROUTER, consensusMin: CONSENSUS_MIN, longOnly: MARKET === "crypto" || runtimeCfg.longOnly },
     day:       routerDay,
     openCount: [...routerStates.values()].filter(x => x.position).length,
     halted:    dailyLossHalted(),
@@ -913,6 +964,11 @@ async function onRouterBar(bar) {
     predict:        predictPrice,
     extraCandidate: strategy => tvCandidate(strategy, sym, s.bars),
     onPrediction:   (ev, params) => recordPredictionSnapshot(sym, ev, params),
+    // Crypto news filter: no new longs on a coin with a severe headline
+    // (hack, exploit, rug pull, delisting, SEC action) in the last 24h.
+    entryFilter:    MARKET === "crypto" && runtimeCfg.newsFilter !== false
+      ? () => { const n = newsFor(sym); if (n.severe) console.log(`[News] ${sym} entry blocked: ${n.latest}`); return !n.severe; }
+      : null,
   });
   if (dec.regime) s.lastRegime = dec.regime;
   if (!dec.decision) return;                       // a gate stopped it before routing
@@ -987,7 +1043,7 @@ function exitPlan(strategy, signal) {
     ...(signal.timeExitAt ? { timeExitAt: signal.timeExitAt } : {}),
     ...(signal.bandStop ? { bandStop: signal.bandStop } : {}),
     ...(signal.eodMins ? { eodMins: signal.eodMins } : {}),
-    ...(signal.overnight ? { overnight: true, entryDay: signal.entryDay, dipExit: signal.dipExit } : {}),
+    ...(signal.overnight ? { overnight: true, entryDay: signal.entryDay, dipExit: signal.dipExit, trendExit: signal.trendExit } : {}),
   };
 }
 
@@ -1000,7 +1056,7 @@ async function enterRouterTrade(sym, strategy, signal, bar, regime, sizeMultipli
   // when OPTIONS_MODE is on. Crypto is excluded (Alpaca has no crypto options),
   // and so are strategies in stockOnlyStrategies, which always trade shares.
   let optionsPlan = null;
-  if (OPTIONS_MODE() && !crypto && !(runtimeCfg.stockOnlyStrategies || []).includes(strategy)) {
+  if (OPTIONS_MODE() && BROKER !== "webull" && !crypto && !(runtimeCfg.stockOnlyStrategies || []).includes(strategy)) {
     try {
       // When the predictor agrees with the trade (or generated it), hand its
       // price target and horizon to the options planner so it picks a
@@ -1141,7 +1197,8 @@ async function closeRouterPosition(sym, exitPrice, exitReason) {
   if (!IS_PAPER) {
     // For option positions, close the option contract directly (its OCC symbol),
     // not the underlying stock symbol.
-    const closeSymbol = pos.isOption && pos.contractSymbol ? pos.contractSymbol : sym;
+    // Alpaca names crypto positions without the slash (DOGE/USD → DOGEUSD).
+    const closeSymbol = pos.isOption && pos.contractSymbol ? pos.contractSymbol : sym.replace("/", "");
     try {
       const closeOrder = await closeAlpacaPosition(closeSymbol);
       exitFill = await orderFillPrice(closeOrder?.id);
@@ -1199,7 +1256,7 @@ async function closeRouterPosition(sym, exitPrice, exitReason) {
 
 // Traded stock symbols come from the bot's own list (symbols.json / SYMBOLS
 // env — see symbols.js), not an Alpaca watchlist. Alpaca only supplies prices.
-let resolvedSymbols = loadSymbols();
+let resolvedSymbols = MARKET === "crypto" ? [] : loadSymbols();   // crypto mode: CRYPTO_SYMBOLS only
 
 if (ROUTER_ENABLED()) {
   console.log(`[Router] ENABLED — strategies: ${ACTIVE_STRATS().join(", ")}`);
@@ -1250,6 +1307,7 @@ function writeHeartbeat() {
       activeStrategies: ACTIVE_STRATS(),
       lastBarAt:        typeof lastBarAt !== "undefined" && lastBarAt ? new Date(lastBarAt).toISOString() : null,
       streamLastMessageAt: typeof streams !== "undefined" && streams[0]?.lastMessageAt ? new Date(streams[0].lastMessageAt).toISOString() : null,
+      stream: typeof streams !== "undefined" && streams[0] ? streams[0].stats : null,
       unsupportedStrategies: UNSUPPORTED_ACTIVE(),
     }));
   } catch {}
@@ -1265,7 +1323,7 @@ const cryptoSymbols = [...new Set([...resolvedSymbols.filter(isCryptoSymbol), ..
 // on 5/15/60-minute bars (EMAs, ATR, regime, the predictor) can trade from the
 // first bar after a restart instead of waiting hours to fill their buffers.
 const WARMUP_DAYS = parseInt(process.env.WARMUP_DAYS || "21");  // calendar days: noise-momentum needs 14 trading days
-for (const sym of stockSymbols) {
+for (const sym of [...stockSymbols, ...(MARKET === "crypto" ? cryptoSymbols : [])]) {
   try {
     const hist = await fetchCandles(sym, "1m", { days: WARMUP_DAYS, cap: 50_000 });
     const s = getSymState(sym);
@@ -1294,7 +1352,7 @@ const restored = [];
 try {
   const saved = existsSync(ROUTER_STATE_FILE) ? JSON.parse(readFileSync(ROUTER_STATE_FILE, "utf8")) : null;
   for (const [sym, v] of Object.entries(saved?.symbols || {})) {
-    if (v.position?.overnight && stockSymbols.includes(sym)) {
+    if (v.position?.overnight && (stockSymbols.includes(sym) || cryptoSymbols.includes(sym))) {
       getSymState(sym).position = v.position;
       restored.push(`${sym} ${v.position.strategy} from ${v.position.entryDay}`);
     }
@@ -1307,10 +1365,14 @@ try {
 // account on its symbols — it will NOT be managed or closed automatically.
 if (!IS_PAPER) {
   try {
-    const res = await fetch(`${ALPACA_BASE}/v2/positions`, { headers: ALPACA_HEADERS });
-    const open = res.ok ? await res.json() : [];
+    let open;
+    if (BROKER === "webull") open = await webull.listPositions();
+    else {
+      const res = await fetch(`${ALPACA_BASE}/v2/positions`, { headers: ALPACA_HEADERS });
+      open = res.ok ? await res.json() : [];
+    }
     const ours = open.filter(p => stockSymbols.some(sym => p.symbol === sym || p.symbol.startsWith(sym)) && !routerStates.get(p.symbol)?.position);
-    if (ours.length) console.warn(`[Bot] ${ours.length} open ${TRADE_SOURCE} position(s) the bot is NOT tracking (from before this start): ${ours.map(p => `${p.symbol} ${p.qty}`).join(", ")} — close them in Alpaca if unwanted`);
+    if (ours.length) console.warn(`[Bot] ${ours.length} open ${TRADE_SOURCE} position(s) the bot is NOT tracking (from before this start): ${ours.map(p => `${p.symbol} ${p.qty}`).join(", ")} — close them in ${BROKER === "webull" ? "Webull" : "Alpaca"} if unwanted`);
   } catch (e) { console.warn("[Bot] could not list open positions:", e.message); }
 }
 
@@ -1349,6 +1411,10 @@ if (cryptoSymbols.length > 0) {
   s.on("error",        err => console.error("[Bot] CRYPTO stream error:", err.message));
   // Crypto always goes through the router (the single-strategy onBar is too NYSE-centric)
   s.on("bar",          onRouterBar);
+  if (MARKET === "crypto") {
+    refreshNews({ log: console.warn }).then(r => console.log(`[News] ${r.total} coin headlines in the log (+${r.added})`)).catch(() => {});
+    setInterval(() => refreshNews({ log: console.warn }).catch(() => {}), 10 * 60_000);
+  }
   s.connect();
   streams.push(s);
 }

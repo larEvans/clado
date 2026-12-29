@@ -36,11 +36,12 @@ import { chooseSignal } from "./router.js";
 
 // ── Eastern time (bar timestamps are UTC ms) — et.js, re-exported ────────────
 
-import { etInfo, sessionOpenMs, MARKET_OPEN, ENTRY_READY, EOD_CLOSE, MARKET_CLOSE } from "./et.js";
+import { etInfo, sessionOpenMs, MARKET_OPEN, ENTRY_READY, EOD_CLOSE, MARKET_CLOSE, nyInfo, calendarName, sessionMinutes } from "./et.js";
 import { liquidityTarget, liquidityLevels } from "./ict.js";
 import { meta as ict2024Meta } from "./strategies/ict-2024.js";
 import { meta as sdMtfMeta } from "./strategies/sd-mtf.js";
 import { meta as dipBuyMeta } from "./strategies/dip-buy.js";
+import { meta as trendMaMeta } from "./strategies/trend-ma.js";
 import { structure, orderBlocks, wyckoff } from "./concepts.js";
 export { etInfo, sessionOpenMs, MARKET_OPEN, ENTRY_READY, EOD_CLOSE, MARKET_CLOSE };
 
@@ -50,7 +51,7 @@ export { etInfo, sessionOpenMs, MARKET_OPEN, ENTRY_READY, EOD_CLOSE, MARKET_CLOS
 export const STRATEGY_TF = {
   hybrid: 5, hybrid10: 5, orb: 5, reversal: 5, "hybrid-reversal": 5, predictor: 5,
   "vwap-reclaim": 5, "gap-fill": 5, "first-hour-fade": 5,
-  "late-momentum": 5, "noise-momentum": 5, "ict-2024": 5, "sd-mtf": 5, "dip-buy": 5,
+  "late-momentum": 5, "noise-momentum": 5, "ict-2024": 5, "sd-mtf": 5, "dip-buy": 5, "trend-ma": 5,
   smc: 15,
   vwap: 60,
 };
@@ -183,7 +184,7 @@ function openingRange(bars, orbMinutes) {
   const open   = sessionOpenMs(last.time);
   const orbEnd = open + orbMinutes * 60_000;
   if (last.time < orbEnd) return null;
-  const sess = bars.filter(b => b.time >= open && b.time < open + 7 * 3600_000);
+  const sess = bars.filter(b => b.time >= open && b.time < open + (sessionMinutes() + 30) * 60_000);
   const orbBars = sess.filter(b => b.time < orbEnd);
   const orb = calcRange(orbBars);
   if (!orb || orb.orbRange <= 0) return null;
@@ -337,7 +338,7 @@ function vwapEntry(bars, p) {
 /** Session (RTH) bars of the last bar's day and the last bar's index in it. */
 function rthSession(bars) {
   const open = sessionOpenMs(bars[bars.length - 1].time);
-  const sess = bars.filter(b => b.time >= open && b.time < open + 7 * 3600_000);
+  const sess = bars.filter(b => b.time >= open && b.time < open + (sessionMinutes() + 30) * 60_000);
   return { open, sess, i: sess.length - 1 };
 }
 
@@ -431,7 +432,7 @@ const hhmm = s => { const [h, m] = String(s).split(":").map(Number); return h * 
 /** Last-half-hour momentum: at the 3:30 bar close, go with prev close → now. */
 function lateMomentumEntry(bars, p, tf) {
   const last = bars[bars.length - 1];
-  if (etInfo(last.time + tf * 60_000).mins !== 15 * 60 + 30) return null;
+  if (etInfo(last.time + tf * 60_000).mins !== MARKET_CLOSE - 30) return null;
   const days = rthDays(bars.slice(-400));
   if (days.length < 2) return null;
   const prevClose = days[days.length - 2].bars.at(-1).close;
@@ -444,7 +445,7 @@ function lateMomentumEntry(bars, p, tf) {
     side, entry: last.close,
     stop:   last.close - dir * a * p.stopAtrMult,
     target: last.close + dir * a * 20,             // effectively none: exits at the close
-    eodMins: MARKET_CLOSE,                         // hold past the 3:45 EOD close, to the 4:00 close
+    eodMins: Math.min(MARKET_CLOSE, 24 * 60 - 1),  // hold past the EOD close, to the close (23:59 UTC for crypto)
   };
 }
 
@@ -497,6 +498,28 @@ export function rsi2Daily(daily, lastClose) {
     al = (al + Math.max(0, -d)) / 2;
   }
   return al === 0 ? 100 : 100 - 100 / (1 + ag / al);
+}
+
+/** Daily trend — see strategies/trend-ma.js. Close vs SMA of daily closes
+ *  including today's (as in the study). */
+function trendMaEntry(bars, p, series) {
+  const last = bars[bars.length - 1];
+  const end = etInfo(last.time + STRATEGY_TF["trend-ma"] * 60_000);
+  if (end.mins !== hhmm(p.signalTime)) return null;
+  const D = series?.daily;
+  if (!D || D.length < p.smaDays + 1 || D[D.length - 1].day !== end.day) return null;
+  const px = last.close;
+  const w = D.slice(-p.smaDays).map(d => d.close);
+  w[w.length - 1] = px;
+  const sma = w.reduce((a, b) => a + b, 0) / w.length;
+  if (!(px > sma)) return null;
+  return {
+    side: "buy", entry: px, stop: px * 0.0001, target: px * 100,   // rule-based exit only
+    overnight: true, entryDay: end.day,
+    trendExit: { signalTime: p.signalTime, smaDays: p.smaDays },
+    entrySignal: "trend-ma",
+    meta: { sma: +sma.toPrecision(6), distSmaPct: +((px / sma - 1) * 100).toFixed(2) },
+  };
 }
 
 /** Index dip-buy — see strategies/dip-buy.js. */
@@ -634,12 +657,12 @@ function sdMtfEntry(bars, p, series) {
 /** ICT 2024 Mentorship L1 "8:30 model" — see strategies/ict-2024.js. */
 function ict2024Entry(bars, p, tf) {
   const last = bars[bars.length - 1];
-  const end = etInfo(last.time + tf * 60_000);
+  const end = nyInfo(last.time + tf * 60_000);
   if (end.mins > hhmm(p.windowEnd)) return null;
   // First bar of today at/after the setup time (8:30).
   let i830 = -1;
   for (let i = bars.length - 1; i >= 0; i--) {
-    const e = etInfo(bars[i].time);
+    const e = nyInfo(bars[i].time);
     if (e.day !== end.day) break;
     if (e.mins >= hhmm(p.setupTime)) i830 = i;
   }
@@ -701,17 +724,27 @@ const EVALUATORS = {
   "ict-2024":        (bars, p) => ict2024Entry(bars, { ...ict2024Meta.params, ...p }, STRATEGY_TF["ict-2024"]),
   "sd-mtf":          (bars, p, series) => sdMtfEntry(bars, { ...sdMtfMeta.params, ...p }, series),
   "dip-buy":         (bars, p, series) => dipBuyEntry(bars, { ...dipBuyMeta.params, ...p }, series),
+  "trend-ma":        (bars, p, series) => trendMaEntry(bars, { ...trendMaMeta.params, ...p }, series),
 };
 
 export const SUPPORTED_STRATEGIES = Object.keys(EVALUATORS);
 const CRYPTO_STRATEGIES = ["reversal", "vwap-reclaim", "hybrid-reversal"];
 /** Strategies that enter at the close and hold overnight (exempt from the 3:45 cut-off). */
-export const LATE_STRATEGIES = ["dip-buy"];
+export const LATE_STRATEGIES = ["dip-buy", "trend-ma"];
+
+/** Clock-time parameters on the crypto calendar (UTC day, 24h session). */
+const CRYPTO_PARAMS = {
+  "dip-buy":        { signalTime: "23:55" },
+  "trend-ma":       { signalTime: "23:55" },
+  "noise-momentum": { firstCheck: "00:30", lastCheck: "23:30" },
+  "sd-mtf":         { firstEntry: "00:15", lastEntry: "23:00" },
+};
 
 /** Pure entry check on a strategy's native bars. */
 export function evaluateStrategy(strategy, bars, params = {}, series = null) {
   const fn = EVALUATORS[strategy];
   if (!fn || !bars || bars.length < 22) return null;
+  if (calendarName() === "crypto" && CRYPTO_PARAMS[strategy]) params = { ...CRYPTO_PARAMS[strategy], ...params };
   const sig = fn(bars, params, series);          // series: other timeframes (multi-timeframe strategies)
   if (!sig || !Number.isFinite(sig.stop) || !Number.isFinite(sig.target)) return null;
   return { entry: bars[bars.length - 1].close, ...sig, tf: STRATEGY_TF[strategy] };
@@ -772,6 +805,18 @@ export function updatePosition(pos, bar, { series, completedTfs, nearTargetPct }
       if (rsi > pos.dipExit.rsiExit)    return { exitPrice: px, exitReason: "rsi2-exit" };
       if (px > D[D.length - 2].high)    return { exitPrice: px, exitReason: "above-prior-high" };
       if (held >= pos.dipExit.maxDays)  return { exitPrice: px, exitReason: "time" };
+    }
+  }
+
+  // Daily trend: exit when the close is back at or below the average.
+  if (native && pos.trendExit && series.daily?.length > pos.trendExit.smaDays) {
+    const last = native[native.length - 1];
+    const end = etInfo(last.time + pos.tf * 60_000);
+    const D = series.daily;
+    if (end.mins === hhmm(pos.trendExit.signalTime) && end.day !== pos.entryDay && D[D.length - 1].day === end.day) {
+      const w = D.slice(-pos.trendExit.smaDays).map(d => d.close);
+      w[w.length - 1] = last.close;
+      if (last.close <= w.reduce((a, b) => a + b, 0) / w.length) return { exitPrice: last.close, exitReason: "trend-exit" };
     }
   }
 
@@ -872,6 +917,10 @@ export function decideEntry(o) {
     }
     return { strategy, signal: nativeCandidate(strategy, s.series, completed, o.paramsFor?.(strategy) || {}) };
   });
+  // Long-only markets (crypto spot on Alpaca can't be sold short).
+  if (cfg.longOnly) for (const c of candidates) if (c.signal?.side === "sell") c.signal = null;
+  // Caller-supplied veto (e.g. the crypto news filter): return false to drop.
+  if (o.entryFilter) for (const c of candidates) if (c.signal && !o.entryFilter(c.strategy, c.signal)) c.signal = null;
   // ICT targets: aim each signal at the nearest liquidity pool that pays at
   // least liquidityMinRR × risk; no such pool → no trade from that strategy.
   if (cfg.targetMode === "liquidity") {

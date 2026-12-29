@@ -12,6 +12,7 @@
  *   node replay.js --compare-gate        # same run with the predictor gate on AND off
  *   node replay.js --base=5m             # coarser and faster: 5-minute bars
  *   node replay.js --mode=options        # price trades as options (Black-Scholes)
+ *   node replay.js --trail=1.5           # ATR trailing stop (1.5×ATR, breakeven at --breakeven=1 R) on every trade
  *
  * Entries and exits run on 1-minute bars, like the live bot: a strategy
  * decides when its native (5/15/60m) bar closes, the order fills at the NEXT
@@ -138,6 +139,11 @@ export function simulate(data, o = {}) {
     ...(o.cfg || {}),
   };
   cfg.activeStrategies = cfg.activeStrategies.filter(x => SUPPORTED_STRATEGIES.includes(x));
+  // The live config's per-strategy symbol lists apply here too; say so when
+  // they shut a symbol out entirely (otherwise it just shows 0 trades).
+  const lists = cfg.strategySymbols || {};
+  const shut = data.symbols.filter(sym => cfg.activeStrategies.every(st => lists[st] && !lists[st].includes(sym)));
+  if (shut.length) console.warn(`[Replay] strategySymbols (bot-config.json) allow no active strategy on: ${shut.join(", ")} — pass cfg.strategySymbols: {} to ignore the live lists`);
   const mode      = o.mode || (cfg.optionsMode ? "options" : "stock");
   const iv        = o.iv ?? 0.3;
   const tradeUSD  = o.tradeUSD ?? parseFloat(process.env.MAX_TRADE_SIZE_USD || "200");
@@ -180,11 +186,15 @@ export function simulate(data, o = {}) {
     const pos = {
       side: signal.side, entry: fill, stop: signal.stop, target: signal.target,
       initialStop: signal.stop, tf: signal.tf || STRATEGY_TF[strategy],
-      ...(signal.trail ? { trail: signal.trail } : {}), ...(signal.biasFlip ? { biasFlip: true } : {}),
+      // o.trail forces an ATR trailing stop onto strategies that don't trail
+      // (rule-based overnight exits like dip-buy keep their own exit).
+      ...(signal.trail ? { trail: signal.trail }
+        : o.trail && !signal.overnight ? { trail: { atrPeriod: 14, breakEvenR: 1, ...o.trail } } : {}),
+      ...(signal.biasFlip ? { biasFlip: true } : {}),
       ...(signal.timeExitAt ? { timeExitAt: signal.timeExitAt } : {}),
       ...(signal.bandStop ? { bandStop: signal.bandStop } : {}),
       ...(signal.eodMins ? { eodMins: signal.eodMins } : {}),
-      ...(signal.overnight ? { overnight: true, entryDay: signal.entryDay, dipExit: signal.dipExit } : {}),
+      ...(signal.overnight ? { overnight: true, entryDay: signal.entryDay, dipExit: signal.dipExit, trendExit: signal.trendExit } : {}),
       strategy, regime: dec.regime, entryTime: bar.time, signalPrice: signal.entry, targetKind: signal.targetKind || null,
       meta: signal.meta || null,
       sizeMultiplier: dec.sizeMultiplier ?? 1, usd, prediction: dec.prediction || null,
@@ -262,7 +272,9 @@ export function simulate(data, o = {}) {
       const pend = st.pending;
       st.pending = null;
       const sg = pend.decision.chosen.signal;
-      if (pend.day === today && (sg.overnight ? mins <= MARKET_CLOSE : mins < (sg.eodMins ?? EOD_CLOSE))) open(sym, st, pend, bar);
+      // Overnight strategies may fill on the next day's first bar: on the
+      // crypto calendar a 23:55 signal fills on the bar ending at midnight.
+      if (sg.overnight ? (pend.day === today ? mins <= MARKET_CLOSE : true) : (pend.day === today && mins < (sg.eodMins ?? EOD_CLOSE))) open(sym, st, pend, bar);
     }
 
     if (st.position && !st.position.overnight && mins >= (st.position.eodMins ?? EOD_CLOSE)) { close(sym, st, bar.close, "eod", bar); continue; }
@@ -399,7 +411,8 @@ if (isMain) {
   const run = async () => {
     console.log(`Loading ${symbols.join(", ")} (${base})…`);
     const data = await loadReplayData({ symbols, base, days: parseInt(arg("days", "365")), strategies, withStats: !flag("no-stats") });
-    const common = { mode: arg("mode"), iv: parseFloat(arg("iv", "30")) / 100, includeInSample: flag("include-in-sample") };
+    const common = { mode: arg("mode"), iv: parseFloat(arg("iv", "30")) / 100, includeInSample: flag("include-in-sample"),
+      ...(arg("trail") ? { trail: { mult: parseFloat(arg("trail")), breakEvenR: parseFloat(arg("breakeven", "1")) } } : {}) };
     const results = [];
     if (flag("compare-gate")) {
       // Same window for both: a trained model's gate only runs on its unseen period.

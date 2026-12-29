@@ -1,0 +1,45 @@
+{
+  "routerEnabled": true,
+  "consensusMin": 1,
+  "maxConcurrentPositions": 5,
+  "activeStrategies": [
+    "hybrid10",
+    "vwap-reclaim",
+    "ict-2024",
+    "dip-buy"
+  ],
+  "cryptoSymbols": [],
+  "optionsMode": false,
+  "optionsDte": 0,
+  "updatedAt": "2026-09-30T04:46:34.459Z",
+  "stockOnlyStrategies": [
+    "ict-2024"
+  ],
+  "strategySymbols": {
+    "ict-2024": [
+      "SPY",
+      "QQQ",
+      "DIA"
+    ],
+    "hybrid10": [
+      "SPY",
+      "TSLA",
+      "QQQ",
+      "MSFT",
+      "META"
+    ],
+    "vwap-reclaim": [
+      "SPY",
+      "TSLA",
+      "QQQ",
+      "MSFT",
+      "META"
+    ],
+    "dip-buy": [
+      "SPY",
+      "QQQ",
+      "IWM",
+      "DIA"
+    ]
+  }
+}

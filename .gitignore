@@ -3,6 +3,7 @@
 node_modules/
 .webull-token.json
 .webull-device.json
+webull-openapi-token.json
 
 # Runtime state — written by the bot/dashboard (lives in DATA_DIR if set)
 safety-check-log.json
@@ -14,6 +15,7 @@ bot-config.json
 bot-state.json
 bot-router-state.json
 backtest-history.json
+crypto-news.json
 bot-heartbeat.json
 predictions.json
 

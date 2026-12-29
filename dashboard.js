@@ -27,6 +27,7 @@ import { meta as lateMomentumMeta }    from "./strategies/late-momentum.js";
 import { meta as noiseMomentumMeta }   from "./strategies/noise-momentum.js";
 import { meta as ict2024Meta }         from "./strategies/ict-2024.js";
 import { meta as dipBuyMeta }          from "./strategies/dip-buy.js";
+import { meta as trendMaMeta }         from "./strategies/trend-ma.js";
 import { fetchChain, fetchExpiryDates, fetchContracts, getLiveOptionsParams } from "./options.js";
 import { AlpacaStream } from "./stream.js";
 import { loadAllLearning, getAllRegimeStats, saveRegimeParams, getRegimeStats, getOptionsHistoryStats, suggestEarlyExitPct } from "./learner.js";
@@ -456,7 +457,7 @@ app.get("/api/strategies", (req, res) => {
     reversalMeta, vwapMeta, vwapReclaimMeta,
     gapFillMeta, firstHourFadeMeta, smcMeta,
     orbMeta, trendMeta, meanrevMeta, momentumMeta, predictorMeta,
-    lateMomentumMeta, noiseMomentumMeta, ict2024Meta, dipBuyMeta,
+    lateMomentumMeta, noiseMomentumMeta, ict2024Meta, dipBuyMeta, trendMaMeta,
   ];
   if (req.query?.all === "1") return res.json(all);
   // Hybrid family + Reversal + VWAP family + new ≥50% strategies active by default.

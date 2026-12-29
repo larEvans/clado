@@ -1,0 +1,22 @@
+{
+  "routerEnabled": true,
+  "consensusMin": 1,
+  "maxConcurrentPositions": 6,
+  "activeStrategies": [
+    "trend-ma"
+  ],
+  "cryptoSymbols": [
+    "DOGE/USD",
+    "SHIB/USD",
+    "PEPE/USD",
+    "BONK/USD",
+    "WIF/USD",
+    "TRUMP/USD"
+  ],
+  "optionsMode": false,
+  "optionsDte": 0,
+  "updatedAt": "2026-10-30T04:08:06.937Z",
+  "stockOnlyStrategies": [],
+  "strategySymbols": {},
+  "predictorEnabled": false
+}

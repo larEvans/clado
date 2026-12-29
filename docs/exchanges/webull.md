@@ -1,93 +1,65 @@
 # Webull Setup Guide
 
-Webull doesn't have an official API key system like crypto exchanges. Instead the bot
-authenticates using your regular Webull account credentials via a one-time interactive
-login that saves a session token locally.
+The live bot (`bot-stream.js`, `npm start`) can send its **stock** orders to
+Webull through Webull's official OpenAPI (`webull.js`). Market data still
+streams from Alpaca, so the Alpaca keys stay in `.env`. Crypto and options
+orders are Alpaca-only.
 
----
+## 1. Get API keys (one time)
 
-## What you need
+You need an opened Webull brokerage account.
 
-- A Webull account (regular account — no developer program needed)
-- Your Webull **email**, **password**, and **trading PIN**
-- The trading PIN is the 6-digit PIN you set in the Webull app for placing orders
+1. Log in at webull.com → avatar → **Developer Console**.
+2. **Access Credentials → API Keys → Apply for API Service.**
+   - PaperTrade (sandbox) approval: usually a few minutes.
+   - Live trading approval: 1–2 business days at the earliest.
+3. After approval: **Register an API Application** (permissions: Market Data
+   and Trading; 2FA on) → **Generate Key**.
+4. Copy the **App Key** and **App Secret** right away. Webull shows them only once.
 
----
-
-## Setup steps
-
-### 1. Add your credentials to `.env`
-
-```
-EXCHANGE=webull
-WEBULL_EMAIL=your@email.com
-WEBULL_PASSWORD=yourpassword
-WEBULL_TRADING_PIN=123456
-SYMBOL=SPY
-TIMEFRAME=1H
-PAPER_TRADING=true
-```
-
-### 2. Set your symbol
-
-Webull uses standard US equity tickers:
-
-| What you want to trade | Symbol |
-|------------------------|--------|
-| S&P 500 ETF            | SPY    |
-| Nasdaq 100 ETF         | QQQ    |
-| Apple                  | AAPL   |
-| Tesla                  | TSLA   |
-| E-mini S&P 500 futures | /ES    |
-| E-mini Nasdaq futures  | /NQ    |
-
-### 3. Run the one-time login
+## 2. `.env`
 
 ```
-node bot.js --webull-login
+BROKER=webull
+WEBULL_APP_KEY=...
+WEBULL_APP_SECRET=...
+WEBULL_ENV=paper          # paper = PaperTrade sandbox (api.sandbox.webull.com); live = api.webull.com
+# WEBULL_ACCOUNT_ID=      # optional — defaults to the first account on the key
+MARKET=stocks             # Webull is stocks only
+PAPER_TRADING=false       # false = actually send orders (to the sandbox while WEBULL_ENV=paper)
 ```
 
-This will:
-1. Send a verification code to your Webull email
-2. Ask you to enter the code
-3. Save a session token to `.webull-token.json`
+Real money requires **both** `WEBULL_ENV=live` and `LIVE_TRADING_CONFIRM=yes`.
+Without the second one, the bot refuses to start.
 
-You only need to do this once. The token lasts ~7 days and the bot uses it automatically.
-When it expires, run `--webull-login` again.
-
-### 4. Run the bot
+## 3. Check the connection
 
 ```
-node bot.js
+node webull.js --check
 ```
 
----
+It prints the environment, the account ID and any open positions. On a live
+key with 2FA, the first run creates an API token. Approve it in the Webull app
+within 5 minutes: **Menu → Messages → OpenAPI Notifications → Check Now** →
+enter the SMS code. The token is saved to `webull-openapi-token.json` (in
+DATA_DIR) and stays valid until 15 days pass with no API calls. Sandbox
+tokens need no approval.
 
-## Notes
+## 4. Run
 
-- **Market data** comes from Yahoo Finance (free, no auth) — not from Webull
-- **VWAP** resets at NYSE open (9:30 AM ET) instead of midnight UTC
-- **4H timeframe** is not directly available from Yahoo Finance for stocks — the bot
-  fetches 1H candles and aggregates them to 4H automatically
-- **Paper trading** is on by default — flip `PAPER_TRADING=false` after validating
-- **After-hours trading** is off by default (`outsideRegularTradingHour: false`)
+`npm start`. The banner shows `Orders : Webull PAPER ACCOUNT (...)`.
 
----
+## How orders are sent
 
-## Troubleshooting
+- **Long entries:** a market DAY order (regular session) for fractional
+  shares worth the per-position budget.
+- **Shorts:** whole shares, at least 1.
+- **Exits:** flatten the whole Webull position in that symbol.
+- **Fills:** the fill price comes from the order detail, so trade history
+  records actual slippage.
 
-**Login fails with "Webull login failed"**
-- Double-check email and password
-- Make sure you're using your login password, not your trading PIN
-- Try logging in on Webull's website to confirm credentials work
+## Legacy
 
-**"Ticker ID not found for SPY"**
-- Confirm the symbol is exactly right (all caps, no slashes for ETFs)
-- For futures: try the Webull symbol format (e.g. `ESM2025` for the June 2025 contract)
-
-**"Could not get Webull trade token"**
-- Double-check your WEBULL_TRADING_PIN — it's the 6-digit trading PIN, not your login password
-- If you've never set a trading PIN, set one in the Webull app: Me → Security → Trading PIN
-
-**Token expired after a few days**
-- Run `node bot.js --webull-login` again — takes 30 seconds
+`bot.js --webull-login` (the old one-shot bot) uses Webull's unofficial
+email/password login and `WEBULL_EMAIL/PASSWORD/TRADING_PIN`. It doesn't
+get the router, strategies or safety guards, and isn't recommended.

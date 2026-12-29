@@ -71,3 +71,51 @@ has positive net Sharpe after costs); buying longer-dated options loses about
 1% a month on average and more when implied vol is high (after selloffs);
 post-earnings drift in large caps is gone. For a gross edge under ~0.5% of
 the underlying per trade, shares beat long options.
+
+## 3-day options on predicted $10 moves (real option prices)
+
+Question: can a model predict a ±$10 move in the underlying within 3
+sessions, and does buying a 3-day option on that prediction pay?
+
+**Predicting the move.** One row per symbol per day (SPY QQQ TSLA MSFT META
+DIA IWM, Jul 2020 → Sep 2026), decided at 15:55 ET. Walk-forward XGBoost
+(each year trained only on earlier years) on 30 features: volatility, returns,
+trend, RSI, gap, volume and SPY context. Baseline = logistic regression on the
+volatility features only.
+
+| | AUC up | AUC down | Direction right |
+|---|---|---|---|
+| XGBoost, all features | 0.726 | 0.736 | 48.7% |
+| Volatility only | 0.755 | 0.757 | 50.1% |
+
+Whether a $10 move happens is predictable, almost entirely from how big $10 is
+versus the recent range; option prices already contain that. Which way it
+goes is a coin flip, and the extra features made the model worse, not better.
+Base rates differ by symbol: a $10 move happens in 3 days ~50% of the time on
+TSLA/META and 5–9% on IWM/DIA.
+
+**Trading it — real Alpaca option prices** (5-minute trade bars, Feb 2024 →
+Sep 2026, out-of-sample predictions only). Buy the ATM call or put at the
+15:50 bar on the first expiry ≥ 3 sessions out (median 5–7 calendar days);
+sell when the underlying touches ±$10, else at the 3rd session's 15:50 bar.
+Spread charged on top: 2% of premium (SPY QQQ IWM), 5% (others). Rules fixed
+before the option data was looked at.
+
+| Rule | Trades | Hit $10 | Win | Net per trade | t |
+|---|---|---|---|---|---|
+| **Model side, P ≥ 0.5 (main)** | 1,142 | 56% | 54% | **−5.4%** | −2.3 |
+| Model side, P ≥ 0.6 | 650 | 59% | 56% | −7.1% | −1.7 |
+| Model side, every day | 4,375 | 30% | 40% | −8.4% | −3.5 |
+| Call every day | 4,395 | 30% | 45% | −3.4% | −1.3 |
+| Put every day | 4,370 | 30% | 39% | −10.3% | −3.3 |
+
+Hindsight: an option on a day the $10 move did come pays about +96% (calls) to
++108% (puts); one on a day it didn't loses about −46%. Break-even therefore
+needs ~1 hit in 3 at a given price — and the market prices each symbol so that
+its hit rate sits right about there. The model's 56% hit rate comes from
+choosing TSLA and META, where $10 is easy and the options are priced for it;
+per symbol it was −0.2% (TSLA) to −19% (MSFT). Buying 3-day ATM options lost
+4–16% per trade on every symbol, both halves of the period.
+
+**Conclusion.** No edge: the move size is already in the option price, and the
+direction isn't predictable from these features.
