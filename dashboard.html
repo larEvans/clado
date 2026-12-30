@@ -508,6 +508,12 @@
 <!-- ══ STRATEGY ROUTER PANEL ═════════════════════════════════════════════════ -->
 <div id="tab-router" class="panel">
 
+  <div class="tbl-wrap" style="margin-bottom:14px">
+    <h2>Strategies running <span id="slots-summary" style="color:var(--muted);font-size:13px;font-weight:400"></span></h2>
+    <table><thead><tr><th>Strategy</th><th>Symbols</th><th>Orders</th><th>Open now</th><th>Closed trades</th><th>Wins</th><th>Total %</th><th>Futures (paper)</th></tr></thead>
+    <tbody id="slots-body"></tbody></table>
+  </div>
+
   <!-- How to read this page -->
   <details style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:6px 14px">
     <summary style="cursor:pointer;font-size:13px;font-weight:600;padding:6px 0">📘 How to read this page (click to expand)</summary>
@@ -2325,6 +2331,18 @@ async function removeCrypto(sym) {
     loadActiveSymbols();
   } catch (e) { flashStatus("Error: " + e.message); }
 }
+
+// ─── Strategies running (Router tab) ─────────────────────────────────────────
+async function loadStrategySlots() {
+  const body = document.getElementById("slots-body"), sum = document.getElementById("slots-summary");
+  try {
+    const d = await fetch("/api/strategy-slots").then(r => r.json());
+    sum.textContent = `${d.count} · bot ${d.running ? "running" : "NOT running"} · "simulated" ones send no stock orders; futures go to the Webull paper account`;
+    body.innerHTML = d.rows.map(r => `<tr><td>${r.strategy}</td><td>${r.symbols.join(", ")}</td><td>${r.orders ? "sent to broker" : "simulated"}</td><td>${r.positions.join(", ") || "—"}</td><td>${r.trades}</td><td>${r.wins}</td><td>${r.pnlPct.toFixed(2)}%</td><td>${r.futures ? `${r.futures.root} · ${r.futures.open || "flat"} · ${r.futures.trades} trades · $${r.futures.pnlUSD.toFixed(2)}` : "—"}</td></tr>`).join("");
+  } catch (e) { sum.textContent = "Error: " + e.message; }
+}
+loadStrategySlots();
+setInterval(loadStrategySlots, 30000);
 
 // ─── Actively Tracked Symbols (Account tab) ──────────────────────────────────
 async function loadActiveSymbols(botState) {

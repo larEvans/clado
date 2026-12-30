@@ -9,7 +9,7 @@
  *   BROKER=webull
  *   WEBULL_APP_KEY / WEBULL_APP_SECRET   Developer Console → API Keys
  *   WEBULL_ENV=paper | live              paper = PaperTrade sandbox (default)
- *   WEBULL_ACCOUNT_ID                    optional — defaults to the first account
+ *   WEBULL_ACCOUNT_ID                    optional — defaults to a stock account (pickStockAccount)
  *   WEBULL_API_HOST                      optional host override
  *
  * One-time check / token approval:  node webull.js --check
@@ -123,6 +123,13 @@ export async function listAccounts() {
   return Array.isArray(data) ? data : data?.accounts || data?.data || [];
 }
 
+/** The account stock orders go to. A login can also list events, futures and
+ *  crypto accounts, in any order. Paper prefers margin, which can sell short. */
+export function pickStockAccount(accounts, env = WEBULL_ENV) {
+  const by = cls => accounts.find(a => a.account_class === cls);
+  return (env === "paper" && by("INDIVIDUAL_MARGIN")) || accounts.find(a => /^INDIVIDUAL_/.test(a.account_class || "")) || accounts[0];
+}
+
 /** Token + account id. Call once at startup, before any order. */
 export async function initWebull(opts = {}) {
   if (!APP_KEY() || !APP_SECRET()) throw new Error("WEBULL_APP_KEY and WEBULL_APP_SECRET must be set in .env");
@@ -130,7 +137,7 @@ export async function initWebull(opts = {}) {
   if (!accountId) {
     const accounts = await listAccounts();
     if (!accounts.length) throw new Error("Webull returned no accounts for this app key");
-    accountId = accounts[0].account_id;
+    accountId = pickStockAccount(accounts).account_id;
   }
   return { env: WEBULL_ENV, host: WEBULL_HOST, accountId };
 }
@@ -195,6 +202,37 @@ export async function orderFillPrice(clientOrderId, waitMs = 10_000) {
     await new Promise(r => setTimeout(r, 1000));   // order detail: 2 calls / 2s
   }
   return null;
+}
+
+// ── Futures (paper account only) ──────────────────────────────────────────────
+
+/** Broker functions for futures-paper.js. Refuses anything but the sandbox. */
+export async function futuresPaperBroker() {
+  if (WEBULL_ENV !== "paper" || WEBULL_HOST !== HOSTS.paper) throw new Error("futures orders are allowed only in Webull's paper account");
+  const acct = (await listAccounts()).find(a => a.account_class === "FUTURES")?.account_id;
+  if (!acct) throw new Error("this Webull login has no paper futures account");
+  return {
+    env: "paper",
+    contracts: root => request("GET", "/trading/instruments/futures/contracts/list", { query: { category: "US_FUTURES", code: root } }),
+    place: (symbol, side, qty, id) => request("POST", "/trading/orders/place", {
+      headers: { category: "US_FUTURES" },
+      body: { account_id: acct, new_orders: [{
+        combo_type: "NORMAL", client_order_id: id, symbol, instrument_type: "FUTURES", market: "US",
+        order_type: "MARKET", quantity: String(qty), side, time_in_force: "DAY", entrust_type: "QTY",
+      }] },
+    }),
+    async status(id) {
+      let d;
+      try { d = await request("GET", "/trading/orders/get", { query: { account_id: acct, client_order_id: id } }); }
+      catch (e) { if (/→ 4(04|00|17)/.test(e.message)) return { state: "unknown" }; throw e; }
+      const o = d?.orders?.[0];
+      if (!o) return { state: "unknown" };
+      const price = parseFloat(o.filled_price);
+      if (o.status === "FILLED" && price > 0) return { state: "filled", price, fees: (o.fees || []).reduce((a, f) => a + (parseFloat(f.actual_value) || 0), 0) };
+      return { state: ["CANCELLED", "FAILED", "REJECTED", "EXPIRED"].includes(o.status) ? "dead" : "open" };
+    },
+    positions: () => request("GET", "/trading/assets/positions/list", { query: { account_id: acct } }),
+  };
 }
 
 // ── CLI: node webull.js --check ───────────────────────────────────────────────

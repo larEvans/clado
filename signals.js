@@ -449,11 +449,11 @@ function lateMomentumEntry(bars, p, tf) {
   };
 }
 
-/** Noise-band momentum (Zarattini, Aziz & Barbon 2024). */
-function noiseMomentumEntry(bars, p, tf) {
+/** The noise band at the last bar's time of day: { upper, lower }, or null
+ *  without enough history. Shared with noise-paper.js. */
+export function noiseBand(bars, p, tf) {
   const last = bars[bars.length - 1];
   const endMins = etInfo(last.time + tf * 60_000).mins;
-  if (endMins % p.checkMinutes !== 0 || endMins < hhmm(p.firstCheck) || endMins > hhmm(p.lastCheck)) return null;
   const days = rthDays(bars);
   if (days.length < p.minDays + 2) return null;
   const today = days[days.length - 1];
@@ -468,8 +468,17 @@ function noiseMomentumEntry(bars, p, tf) {
   }
   if (moves.length < p.minDays) return null;
   const sigma = moves.reduce((a, b) => a + b, 0) / moves.length * p.bandMult;
-  const upper = Math.max(open, prevClose) * (1 + sigma);
-  const lower = Math.min(open, prevClose) * (1 - sigma);
+  return { upper: Math.max(open, prevClose) * (1 + sigma), lower: Math.min(open, prevClose) * (1 - sigma) };
+}
+
+/** Noise-band momentum (Zarattini, Aziz & Barbon 2024). */
+function noiseMomentumEntry(bars, p, tf) {
+  const last = bars[bars.length - 1];
+  const endMins = etInfo(last.time + tf * 60_000).mins;
+  if (endMins % p.checkMinutes !== 0 || endMins < hhmm(p.firstCheck) || endMins > hhmm(p.lastCheck)) return null;
+  const band = noiseBand(bars, p, tf);
+  if (!band) return null;
+  const { upper, lower } = band;
   const price = last.close;
   const side = price > upper ? "buy" : price < lower ? "sell" : null;
   if (!side) return null;

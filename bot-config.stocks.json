@@ -41,5 +41,63 @@
       "IWM",
       "DIA"
     ]
+  },
+  "noisePaper": {
+    "enabled": true,
+    "symbols": [
+      "QQQ"
+    ]
+  },
+  "paperLab": {
+    "enabled": true,
+    "slots": [
+      {
+        "strategy": "three-down",
+        "symbol": "QQQ"
+      },
+      {
+        "strategy": "ibs",
+        "symbol": "QQQ"
+      },
+      {
+        "strategy": "hybrid",
+        "symbol": "QQQ"
+      },
+      {
+        "strategy": "turn-of-month",
+        "symbol": "GLD"
+      },
+      {
+        "strategy": "turnaround-tuesday",
+        "symbol": "QQQ"
+      },
+      {
+        "strategy": "double-seven",
+        "symbol": "SPY"
+      },
+      {
+        "strategy": "overnight",
+        "symbol": "QQQ"
+      },
+      {
+        "strategy": "trend-ma",
+        "symbol": "DIA"
+      }
+    ]
+  },
+  "futures": {
+    "enabled": true,
+    "contracts": 1,
+    "maxContracts": 10,
+    "map": {
+      "noise-paper": "MNQ",
+      "hybrid": "MNQ",
+      "ibs": "MNQ",
+      "three-down": "MNQ",
+      "turnaround-tuesday": "MNQ",
+      "overnight": "MNQ",
+      "double-seven": "MES",
+      "turn-of-month": "MGC"
+    }
   }
 }

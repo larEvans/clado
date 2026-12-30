@@ -1108,6 +1108,28 @@ const ACTIVE_FOR_ROUTER = () => (process.env.ACTIVE_STRATEGIES ||
   .split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
 
 // Current regime per watchlist symbol + per-strategy×regime stats heatmap.
+// Every strategy currently running: router ones (orders) and simulated paper slots.
+app.get("/api/strategy-slots", (req, res) => {
+  const read = (f, d) => { try { return JSON.parse(readFileSync(dataPath(f), "utf8")); } catch { return d; } };
+  const cfg = loadBotConfig(), hb = read("bot-heartbeat.json", {});
+  const hist = read("trade-history.json", []).filter(t => t.source !== "backtest");
+  const router = read("bot-router-state.json", { symbols: {} }).symbols || {};
+  const row = (strategy, id, symbols, orders, positions) => {
+    const t = hist.filter(x => x.strategy === id);
+    const st = strategy, fut = hb.futures?.enabled ? hb.futures.map?.[st] : null, h = hb.futures?.held?.[st];
+    const ft = hist.filter(x => x.strategy === `futures-${st}`);
+    const futures = fut && !orders ? { root: fut, open: h?.entry ? `${h.side > 0 ? "long" : "short"} ${h.symbol}` : null, trades: ft.length, pnlUSD: +ft.reduce((a, x) => a + (x.fills?.pnlUSD || 0), 0).toFixed(2) } : null;
+    return { strategy, symbols, orders, positions, futures, trades: t.length, wins: t.filter(x => x.pnlPct > 0).length, pnlPct: +t.reduce((a, x) => a + (x.pnlPct || 0), 0).toFixed(2) };
+  };
+  const running = !!hb.at && Date.now() - Date.parse(hb.at) < 180_000;
+  const rows = (cfg.routerEnabled ? cfg.activeStrategies || [] : []).map(st => row(st, st, cfg.strategySymbols?.[st] || ["all"], true,
+    Object.entries(router).filter(([, v]) => v.position?.strategy === st).map(([sym, v]) => `${v.position.side === "buy" ? "long" : "short"} ${sym}`)));
+  if (hb.noisePaper?.enabled) rows.push(row("noise-paper", "noise-paper", cfg.noisePaper?.symbols || ["QQQ"], false,
+    Object.entries(hb.noisePaper.positions || {}).map(([sym, p]) => `${p.side > 0 ? "long" : "short"} ${sym}`)));
+  if (hb.paperLab?.enabled) for (const x of hb.paperLab.slots) rows.push(row(x.strategy, `paper-${x.strategy}`, [x.symbol], false, x.position ? [`${x.position.side === "buy" ? "long" : "short"} ${x.symbol}`] : []));
+  res.json({ running, count: rows.length, rows });
+});
+
 app.get("/api/router/state", async (req, res) => {
   try {
     // Resolve symbols

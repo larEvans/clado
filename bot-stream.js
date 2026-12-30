@@ -35,6 +35,9 @@ import { TV_ENABLED, TV_MAX_AGE_SEC, readTvAlerts, findFreshAlert, buildTvTradeS
 
 import { loadRuntimeConfig, parseEnvBool } from "./runtime-config.js";
 import * as webull from "./webull.js";
+import { NoisePaper, quoteFill } from "./noise-paper.js";
+import { PaperLab, DEFAULT_SLOTS } from "./paper-lab.js";
+import { FuturesPaper, DEFAULT_FUTURES_MAP } from "./futures-paper.js";
 
 // Where orders go: "alpaca" (default) or "webull" (US stock shares only —
 // crypto and options stay Alpaca-only). Market data always streams from Alpaca.
@@ -856,6 +859,52 @@ function tvCandidate(strategy, sym, barBuffer) {
 // of silently never firing.
 const UNSUPPORTED_ACTIVE = () => ACTIVE_STRATS().filter(x => x !== "tradingview" && !SUPPORTED_STRATEGIES.includes(x));
 
+// Noise-band breakout in its own simulated slot: never sends orders (noise-paper.js).
+const noisePaper = new NoisePaper({
+  persist: true,
+  log:     console.log,
+  fill:    (symbol, side, close) => quoteFill(symbol, side, close, { headers: ALPACA_HEADERS }),
+  record:  recordTradeClosed,
+});
+function runNoisePaper(sym, series, completed, bar) {
+  const c = runtimeCfg.noisePaper;
+  const on = !!c?.enabled && (c.symbols || ["QQQ"]).includes(sym);
+  if (MARKET !== "stocks" || (!on && !noisePaper.positions[sym])) return;   // off: only finish an open position
+  return noisePaper.onBar(sym, { series, completed, bar, canOpen: on })
+    .catch(e => console.warn(`[NoisePaper] ${sym}: ${e.message}`));
+}
+
+// More strategies, each in its own simulated slot: never sends orders (paper-lab.js).
+const paperLab = new PaperLab({
+  slots:   runtimeCfg.paperLab?.slots || DEFAULT_SLOTS,
+  persist: true,
+  log:     console.log,
+  fill:    (symbol, side, close) => quoteFill(symbol, side, close, { headers: ALPACA_HEADERS }),
+  record:  recordTradeClosed,
+});
+const LAB_ON = () => MARKET === "stocks" && !!runtimeCfg.paperLab?.enabled;
+
+// Micro futures for those strategies, in Webull's PAPER futures account only
+// (futures-paper.js). Never started for a live account or with orders off.
+let futuresPaper = null;
+if (MARKET === "stocks" && BROKER === "webull" && !IS_PAPER && webull.WEBULL_ENV === "paper" && runtimeCfg.futures?.enabled) {
+  try {
+    const f = runtimeCfg.futures;
+    futuresPaper = new FuturesPaper({
+      broker: await webull.futuresPaperBroker(), map: f.map || DEFAULT_FUTURES_MAP, contracts: f.contracts ?? 1, maxContracts: f.maxContracts ?? 10,
+      persist: true, log: console.log, record: recordTradeClosed,
+    });
+    console.log(`[Futures] ON — Webull PAPER futures account · ${Object.entries(futuresPaper.map).map(([s, r]) => `${s}:${r}`).join(", ")} · ${futuresPaper.qty} contract each`);
+  } catch (e) { console.warn(`[Futures] off: ${e.message}`); }
+}
+function syncFutures() {
+  if (!futuresPaper) return;
+  const want = {};
+  for (const p of Object.values(noisePaper.positions)) want["noise-paper"] = { side: p.side, entryTime: p.entryTime };
+  for (const [key, s] of Object.entries(paperLab.state)) if (s.pos) want[key.split("|")[0]] = { side: s.pos.side === "buy" ? 1 : -1, entryTime: s.pos.entryTime };
+  return futuresPaper.sync(want, { canOpen: !!runtimeCfg.futures?.enabled });
+}
+
 async function onRouterBar(bar) {
   const sym = bar.symbol;
   const s   = getSymState(sym);
@@ -864,6 +913,12 @@ async function onRouterBar(bar) {
   s.ema9.update(bar.close);
   s.ema21.update(bar.close);
   const completed = s.series.push(bar);
+  if (completed.size) {
+    const slots = [runNoisePaper(sym, s.series, completed, bar)];
+    if (MARKET === "stocks") slots.push(paperLab.onBar(sym, { series: s.series, completed, bar, enabled: LAB_ON() }));
+    Promise.allSettled(slots).then(syncFutures);     // send any futures orders the slots just called for
+  }
+  if (labOnlySymbols.has(sym)) return;             // streamed for the paper lab only; the router doesn't trade it
   if (MARKET === "crypto") lastBarAt = Date.now();
 
   // Clock = end of this 1-minute bar (when it arrives), so live and replay.js
@@ -1049,7 +1104,7 @@ function exitPlan(strategy, signal) {
 
 async function enterRouterTrade(sym, strategy, signal, bar, regime, sizeMultiplier = 1.0, prediction = null) {
   const s = getSymState(sym);
-  const perPositionUSD = (TRADE_USD / Math.min(MAX_CONCURRENT(), routerStates.size || 1)) * sizeMultiplier;
+  const perPositionUSD = (TRADE_USD / Math.min(MAX_CONCURRENT(), (routerStates.size - labOnlySymbols.size) || 1)) * sizeMultiplier;
   const crypto = isCryptoSymbol(sym);
 
   // Options Strategist routes ALL stock-direction trades through the agent
@@ -1257,9 +1312,13 @@ async function closeRouterPosition(sym, exitPrice, exitReason) {
 // Traded stock symbols come from the bot's own list (symbols.json / SYMBOLS
 // env — see symbols.js), not an Alpaca watchlist. Alpaca only supplies prices.
 let resolvedSymbols = MARKET === "crypto" ? [] : loadSymbols();   // crypto mode: CRYPTO_SYMBOLS only
+// Symbols the paper lab needs that the router doesn't trade (e.g. GLD).
+const labOnlySymbols = new Set(LAB_ON() && ROUTER_ENABLED() ? paperLab.symbols.filter(x => !resolvedSymbols.includes(x)) : []);
 
 if (ROUTER_ENABLED()) {
   console.log(`[Router] ENABLED — strategies: ${ACTIVE_STRATS().join(", ")}`);
+  if (runtimeCfg.noisePaper?.enabled) console.log(`[NoisePaper] ON for ${(runtimeCfg.noisePaper.symbols || ["QQQ"]).join(", ")} — simulated fills only, no orders`);
+  if (LAB_ON()) console.log(`[PaperLab] ON — ${paperLab.slots.map(s => `${s.strategy}:${s.symbol}`).join(", ")} — simulated fills only, no orders`);
   if (PREDICTOR_ENABLED()) {
     console.log(`[Predictor] gate ENABLED — engine: ${hasModel() ? "XGBoost model" : "heuristic baseline (no model.json yet — see ml/README.md)"} · min-conf ${PREDICTOR_MIN_CONF()} · veto ${PREDICTOR_VETO()} · size-scaling ${PREDICTOR_SIZE_SCALING()}`);
   }
@@ -1305,6 +1364,9 @@ function writeHeartbeat() {
       // Bars on hand per symbol (5m/15m/1h) — shows the startup warm-up worked.
       bars: Object.fromEntries([...routerStates].map(([sym, s]) => [sym, { m5: s.series.get(5).length, m15: s.series.get(15).length, h1: s.series.get(60).length, daily: s.series.daily.length }])),
       activeStrategies: ACTIVE_STRATS(),
+      futures:          { enabled: !!(futuresPaper && runtimeCfg.futures?.enabled), map: futuresPaper?.map ?? {}, held: futuresPaper?.held ?? {} },
+      paperLab:         { enabled: LAB_ON(), slots: typeof paperLab !== "undefined" ? paperLab.slots.map(x => ({ ...x, position: paperLab.state[`${x.strategy}|${x.symbol}`]?.pos ?? null })) : [] },
+      noisePaper:       { enabled: !!runtimeCfg.noisePaper?.enabled, positions: typeof noisePaper !== "undefined" ? noisePaper.positions : {} },
       lastBarAt:        typeof lastBarAt !== "undefined" && lastBarAt ? new Date(lastBarAt).toISOString() : null,
       streamLastMessageAt: typeof streams !== "undefined" && streams[0]?.lastMessageAt ? new Date(streams[0].lastMessageAt).toISOString() : null,
       stream: typeof streams !== "undefined" && streams[0] ? streams[0].stats : null,
@@ -1316,13 +1378,13 @@ writeHeartbeat();
 setInterval(writeHeartbeat, 60_000);
 
 // Split symbols by feed: stocks go to the IEX stream, crypto to the v1beta3 stream.
-const stockSymbols  = resolvedSymbols.filter(s => !isCryptoSymbol(s));
+const stockSymbols  = [...resolvedSymbols.filter(s => !isCryptoSymbol(s)), ...labOnlySymbols];
 const cryptoSymbols = [...new Set([...resolvedSymbols.filter(isCryptoSymbol), ...CRYPTO_SYMBOLS])];
 
 // Warm up each stock symbol's bar series from recent history, so strategies
 // on 5/15/60-minute bars (EMAs, ATR, regime, the predictor) can trade from the
 // first bar after a restart instead of waiting hours to fill their buffers.
-const WARMUP_DAYS = parseInt(process.env.WARMUP_DAYS || "21");  // calendar days: noise-momentum needs 14 trading days
+const WARMUP_DAYS = parseInt(process.env.WARMUP_DAYS || "28");  // calendar days: the noise band needs 14 full trading days, holidays included
 for (const sym of [...stockSymbols, ...(MARKET === "crypto" ? cryptoSymbols : [])]) {
   try {
     const hist = await fetchCandles(sym, "1m", { days: WARMUP_DAYS, cap: 50_000 });

@@ -16,6 +16,9 @@ bot-state.json
 bot-router-state.json
 backtest-history.json
 crypto-news.json
+noise-paper-state.json
+paper-lab-state.json
+futures-paper-state.json
 bot-heartbeat.json
 predictions.json
 
