@@ -1,0 +1,103 @@
+{
+  "routerEnabled": true,
+  "consensusMin": 1,
+  "maxConcurrentPositions": 5,
+  "activeStrategies": [
+    "hybrid10",
+    "vwap-reclaim",
+    "ict-2024",
+    "dip-buy"
+  ],
+  "cryptoSymbols": [],
+  "optionsMode": false,
+  "optionsDte": 0,
+  "updatedAt": "2026-09-30T04:46:34.459Z",
+  "stockOnlyStrategies": [
+    "ict-2024"
+  ],
+  "strategySymbols": {
+    "ict-2024": [
+      "SPY",
+      "QQQ",
+      "DIA"
+    ],
+    "hybrid10": [
+      "SPY",
+      "TSLA",
+      "QQQ",
+      "MSFT",
+      "META"
+    ],
+    "vwap-reclaim": [
+      "SPY",
+      "TSLA",
+      "QQQ",
+      "MSFT",
+      "META"
+    ],
+    "dip-buy": [
+      "SPY",
+      "QQQ",
+      "IWM",
+      "DIA"
+    ]
+  },
+  "noisePaper": {
+    "enabled": true,
+    "symbols": [
+      "QQQ"
+    ]
+  },
+  "paperLab": {
+    "enabled": true,
+    "slots": [
+      {
+        "strategy": "three-down",
+        "symbol": "QQQ"
+      },
+      {
+        "strategy": "ibs",
+        "symbol": "QQQ"
+      },
+      {
+        "strategy": "hybrid",
+        "symbol": "QQQ"
+      },
+      {
+        "strategy": "turn-of-month",
+        "symbol": "GLD"
+      },
+      {
+        "strategy": "turnaround-tuesday",
+        "symbol": "QQQ"
+      },
+      {
+        "strategy": "double-seven",
+        "symbol": "SPY"
+      },
+      {
+        "strategy": "overnight",
+        "symbol": "QQQ"
+      },
+      {
+        "strategy": "trend-ma",
+        "symbol": "DIA"
+      }
+    ]
+  },
+  "futures": {
+    "enabled": true,
+    "contracts": 1,
+    "maxContracts": 10,
+    "map": {
+      "noise-paper": "MNQ",
+      "hybrid": "MNQ",
+      "ibs": "MNQ",
+      "three-down": "MNQ",
+      "turnaround-tuesday": "MNQ",
+      "overnight": "MNQ",
+      "double-seven": "MES",
+      "turn-of-month": "MGC"
+    }
+  }
+}

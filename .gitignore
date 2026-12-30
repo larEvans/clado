@@ -3,6 +3,7 @@
 node_modules/
 .webull-token.json
 .webull-device.json
+webull-openapi-token.json
 
 # Runtime state — written by the bot/dashboard (lives in DATA_DIR if set)
 safety-check-log.json
@@ -14,9 +15,16 @@ bot-config.json
 bot-state.json
 bot-router-state.json
 backtest-history.json
+crypto-news.json
+noise-paper-state.json
+paper-lab-state.json
+futures-paper-state.json
 bot-heartbeat.json
 predictions.json
 
 # ML training artifacts (regenerable). The trained ml/model.json MAY be
 # committed to bundle a model with the deploy, or dropped in DATA_DIR instead.
-ml/dataset.csv
+ml/dataset*.csv
+cache/
+strategy-screener.json
+symbols.json
